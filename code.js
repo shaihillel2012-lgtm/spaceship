@@ -272,20 +272,21 @@ const MIN_FIRE_RATE = 125;
 const asteroidSpawnRate = 1000;
 
 // Each stage file describes a block of five levels.
+// Difficulty rises steadily without making level 75 impossible.
 function getStageSettings(currentLevel = level) {
-    const stageNumber = Math.floor((currentLevel - 1) / 5) + 1;
+    const stageNumber = Math.max(1, Math.floor((currentLevel - 1) / 5) + 1);
     const stageData = window.STAGE_CONFIGS?.[stageNumber] || {};
     const levelInStage = ((currentLevel - 1) % 5) + 1;
-    const endlessBonus = Math.max(0, stageNumber - 5);
+    const endlessBonus = Math.max(0, stageNumber - 20);
 
     return {
-        spawnRate: Math.max(260, (stageData.spawnRate ?? 1050 - (stageNumber - 1) * 85) - (levelInStage - 1) * 45 - endlessBonus * 35),
-        asteroidSpeed: (stageData.asteroidSpeed ?? 1 + (stageNumber - 1) * 0.16) * (1 + (levelInStage - 1) * 0.055) * (1 + endlessBonus * 0.08),
-        asteroidHealth: (stageData.asteroidHealth ?? 1 + Math.floor((stageNumber - 1) * 0.65)) + Math.floor((levelInStage - 1) / 3) + endlessBonus,
-        bossHealth: (stageData.bossHealth ?? 150 + (stageNumber - 1) * 90) + (levelInStage - 1) * 25 + endlessBonus * 100,
-        bossSpeed: (stageData.bossSpeed ?? 145 + (stageNumber - 1) * 18) + (levelInStage - 1) * 5,
-        bossFireRate: Math.max(520, (stageData.bossFireRate ?? 1450 - (stageNumber - 1) * 90) - (levelInStage - 1) * 45 - endlessBonus * 35),
-        bossBulletSpeed: (stageData.bossBulletSpeed ?? 260 + (stageNumber - 1) * 28) + (levelInStage - 1) * 8
+        spawnRate: Math.max(360, (stageData.spawnRate ?? 510) - (levelInStage - 1) * 24 - endlessBonus * 10),
+        asteroidSpeed: Math.min(3.45, (stageData.asteroidSpeed ?? 2.35) * (1 + (levelInStage - 1) * 0.035) * (1 + endlessBonus * 0.045)),
+        asteroidHealth: Math.max(1, (stageData.asteroidHealth ?? 7) + Math.floor((levelInStage - 1) / 3) + Math.floor(endlessBonus * 0.45)),
+        bossHealth: (stageData.bossHealth ?? 1900) + (levelInStage - 1) * 55 + endlessBonus * 160,
+        bossSpeed: (stageData.bossSpeed ?? 345) + (levelInStage - 1) * 7 + endlessBonus * 8,
+        bossFireRate: Math.max(620, (stageData.bossFireRate ?? 840) - (levelInStage - 1) * 28 - endlessBonus * 12),
+        bossBulletSpeed: (stageData.bossBulletSpeed ?? 525) + (levelInStage - 1) * 12 + endlessBonus * 15
     };
 }
 
@@ -324,6 +325,13 @@ const allyShots = [];
 const allyUnits = [];
 
 let lastAllyShot = 0;
+let totalAsteroidsDestroyed = 0;
+const powerUps = [];
+let comboCount = 0;
+let comboExpiresAt = 0;
+let rapidFireUntil = 0;
+let novaBombReadyAt = 0;
+const NOVA_BOMB_COOLDOWN = 20000;
 
 let boss = null;
 let nextBossLevel = 5;
@@ -466,6 +474,47 @@ function loadGame() {
 loadGame();
 
 // =================================
+// ONE-TIME LEVEL 75 START
+// =================================
+// New and existing saves are moved to level 75 only once.
+// The flag prevents every reload from forcing the player back to level 75.
+const LEVEL_75_START_KEY = 'spaceShooterDeluxeLevel75Applied_v1';
+let startedAtLevel75 = false;
+let level75AlreadyApplied = false;
+
+// Storage can be unavailable in privacy-restricted browser contexts.
+try {
+    level75AlreadyApplied = localStorage.getItem(LEVEL_75_START_KEY) === 'true';
+} catch (error) {
+    console.warn('Local storage is unavailable; applying level 75 for this session.', error);
+}
+
+if (!level75AlreadyApplied) {
+    level = 75;
+    xp = 0;
+    money = Math.max(money, 8500);
+    MAX_LIVES = 5;
+    lives = 5;
+    shipSpeed = Math.max(shipSpeed, 500);
+    fireRate = Math.min(fireRate, 175);
+    doubleShot = true;
+    laserDamage = Math.max(laserDamage, 2);
+    turretCount = Math.max(turretCount, 1);
+    droneCount = Math.max(droneCount, 1);
+    turretDamageLevel = Math.max(turretDamageLevel, 1);
+    droneArmorLevel = Math.max(droneArmorLevel, 1);
+    nextBossLevel = 80;
+    startedAtLevel75 = true;
+
+    try {
+        localStorage.setItem(LEVEL_75_START_KEY, 'true');
+    } catch (error) {
+        console.warn('Could not persist the level 75 start flag.', error);
+    }
+    saveGame();
+}
+
+// =================================
 // HUD
 // =================================
 
@@ -497,11 +546,16 @@ hud.style.cssText = `
 document.body.appendChild(hud);
 
 function updateHUD() {
+    const comboActive = comboCount > 1 && Date.now() < comboExpiresAt;
+    const bombSeconds = Math.max(0, Math.ceil((novaBombReadyAt - Date.now()) / 1000));
     hud.innerHTML = `
         <div class="hud-row"><span>💰 כסף</span><strong>${Math.floor(money).toLocaleString('he-IL')}</strong></div>
         <div class="hud-row"><span>⭐ רמה</span><strong>${level}</strong></div>
-        <div class="hud-row"><span>✨ XP</span><strong>${xp}</strong></div>
+        <div class="hud-row"><span>🛰️ מקטע</span><strong>${Math.ceil(level / 5)}</strong></div>
+        <div class="hud-row"><span>✨ XP</span><strong>${xp} / ${level * 100}</strong></div>
         <div class="hud-row"><span>❤️ חיים</span><strong>${lives}/${MAX_LIVES}</strong></div>
+        <div class="hud-row ${comboActive ? 'hud-combo-active' : ''}"><span>🔥 קומבו</span><strong>${comboActive ? `x${comboCount}` : '—'}</strong></div>
+        <div class="hud-row"><span>💣 פצצת נובה (X)</span><strong>${bombSeconds ? `${bombSeconds}s` : 'מוכנה'}</strong></div>
     `;
 }
 updateHUD();
@@ -1004,6 +1058,7 @@ document.getElementById('resetSave').onclick = () => {
 
     localStorage.removeItem('spaceGameSave');
     localStorage.removeItem('redeemedCodes');
+    localStorage.removeItem(LEVEL_75_START_KEY);
 
     location.reload();
 };
@@ -1024,6 +1079,7 @@ function getGameKey(event) {
     if (event.code === 'KeyA') return 'a';
     if (event.code === 'KeyD') return 'd';
     if (event.code === 'KeyB') return 'b';
+    if (event.code === 'KeyX') return 'x';
     if (event.code === 'Space') return 'space';
     if (event.code === 'ArrowLeft') return 'arrowleft';
     if (event.code === 'ArrowRight') return 'arrowright';
@@ -1046,6 +1102,7 @@ document.addEventListener('keydown', event => {
         if (shopOpen) closeShop();
         else openShop();
     }
+    if (key === 'x' && !event.repeat) activateNovaBomb();
     if (key === 'escape' && shopOpen) closeShop();
 });
 
@@ -1060,8 +1117,14 @@ function buildTouchControls() {
         <button type="button" data-game-key="a" aria-label="שמאלה">◀</button>
         <button type="button" data-game-key="d" aria-label="ימינה">▶</button>
         <button type="button" data-game-key="space" aria-label="ירי">✦ ירי</button>
+        <button type="button" data-game-action="bomb" aria-label="פצצת נובה">💣</button>
     `;
     document.body.appendChild(panel);
+
+    panel.querySelector('[data-game-action="bomb"]').addEventListener('pointerdown', event => {
+        event.preventDefault();
+        activateNovaBomb();
+    });
 
     panel.querySelectorAll('[data-game-key]').forEach(button => {
         const key = button.dataset.gameKey;
@@ -1175,8 +1238,9 @@ function shootLaser() {
     if (gameOver || shopOpen) return;
 
     const now = performance.now();
+    const activeFireRate = Date.now() < rapidFireUntil ? Math.max(65, fireRate * 0.55) : fireRate;
 
-    if (now - lastShot < fireRate) return;
+    if (now - lastShot < activeFireRate) return;
 
     lastShot = now;
 
@@ -1202,6 +1266,46 @@ function shootLaser() {
     }
 
     playGameSound(laserSound, 0.45);
+}
+
+// =================================
+// NOVA BOMB — AREA CLEAR / BOSS DAMAGE
+// =================================
+
+function activateNovaBomb() {
+    if (gameOver || shopOpen) return;
+    const now = Date.now();
+    if (now < novaBombReadyAt) {
+        showMessage(`💣 פצצת נובה נטענת: ${Math.ceil((novaBombReadyAt - now) / 1000)} שניות`);
+        return;
+    }
+
+    novaBombReadyAt = now + NOVA_BOMB_COOLDOWN;
+    const centerX = shipX + ship.offsetWidth / 2;
+    const centerY = window.innerHeight - ship.offsetHeight - 20;
+
+    const blast = document.createElement('div');
+    blast.className = 'nova-blast';
+    blast.style.left = `${centerX}px`;
+    blast.style.top = `${centerY}px`;
+    document.body.appendChild(blast);
+    blast.addEventListener('animationend', () => blast.remove(), { once: true });
+
+    for (let i = asteroids.length - 1; i >= 0; i--) {
+        const asteroid = asteroids[i];
+        asteroid.health -= 9;
+        asteroid.element.classList.add('asteroid-hit-flash');
+        if (asteroid.health <= 0) {
+            asteroid.element.remove();
+            asteroids.splice(i, 1);
+            rewardAsteroid(asteroid);
+        }
+    }
+
+    if (boss) damageBoss(140);
+    playGameSound({ kind: 'hit' }, 1.15);
+    showMessage('💣 פצצת נובה! האזור נפגע — 20 שניות לטעינה');
+    updateHUD();
 }
 
 // =================================
@@ -1231,8 +1335,8 @@ function createAsteroid() {
         type = 'fast';
     }
 
-    const levelBonus = Math.floor((level - 1) / 3);
-    const speedMultiplier = Math.min(3.8, difficulty.asteroidSpeed);
+    const levelBonus = Math.floor((level - 1) / 8);
+    const speedMultiplier = Math.min(3.45, difficulty.asteroidSpeed);
 
     let size = 55;
     let speed = 130;
@@ -1320,27 +1424,90 @@ function createAsteroid() {
 // =================================
 
 function rewardAsteroid(asteroid) {
-    money += Math.round(
-        asteroid.moneyReward * moneyMultiplier
-    );
+    const now = Date.now();
+    comboCount = now <= comboExpiresAt ? comboCount + 1 : 1;
+    comboExpiresAt = now + 2600;
 
+    const comboBonus = comboCount >= 3 ? Math.min(12, comboCount - 2) * 4 : 0;
+    money += Math.round((asteroid.moneyReward + comboBonus) * moneyMultiplier);
     xp += asteroid.xpReward;
 
+    maybeDropPowerUp(asteroid);
     playGameSound(asteroidHitSound, 0.7);
 
-    // Level progression
+    totalAsteroidsDestroyed++;
+    if (comboCount === 3 || (comboCount > 3 && comboCount % 5 === 0)) {
+        showMessage(`🔥 קומבו x${comboCount}! בונוס ${comboBonus} מטבעות`);
+    }
+
     while (xp >= level * 100) {
         xp -= level * 100;
         level++;
-
         money += 50;
-
         showMessage(`🏆 עלית לרמה ${level}! +50 מטבעות`);
     }
 
     updateHUD();
     updateShop();
     saveGame();
+}
+
+// Power-up drops make asteroid waves more rewarding.
+function maybeDropPowerUp(asteroid) {
+    const chance = asteroid.type === 'rare' ? 0.42 : asteroid.type === 'large' ? 0.18 : 0.105;
+    if (Math.random() > chance || powerUps.length >= 4) return;
+
+    const choices = ['repair', 'shield', 'rapid', 'coins'];
+    const type = choices[Math.floor(Math.random() * choices.length)];
+    const icons = { repair: '❤️', shield: '🛡️', rapid: '⚡', coins: '💰' };
+    const pickup = document.createElement('div');
+    pickup.className = `power-up power-up-${type}`;
+    pickup.textContent = icons[type];
+    pickup.style.left = `${asteroid.x + asteroid.size / 2 - 17}px`;
+    pickup.style.top = `${asteroid.y + asteroid.size / 2 - 17}px`;
+    document.body.appendChild(pickup);
+    powerUps.push({ element: pickup, x: asteroid.x + asteroid.size / 2 - 17, y: asteroid.y + asteroid.size / 2 - 17, type, speed: 125 });
+}
+
+function updatePowerUps(deltaTime) {
+    const shipCenterX = shipX + ship.offsetWidth / 2;
+    const shipCenterY = window.innerHeight - 20 - ship.offsetHeight / 2;
+
+    for (let i = powerUps.length - 1; i >= 0; i--) {
+        const item = powerUps[i];
+        item.y += item.speed * deltaTime;
+        item.element.style.top = `${item.y}px`;
+
+        const itemCenterX = item.x + 17;
+        const itemCenterY = item.y + 17;
+        if (Math.hypot(itemCenterX - shipCenterX, itemCenterY - shipCenterY) < 48) {
+            if (item.type === 'repair') {
+                lives = Math.min(MAX_LIVES, lives + 1);
+                showMessage('❤️ ערכת תיקון נאספה! +1 חיים');
+            } else if (item.type === 'shield') {
+                shieldUntil = Date.now() + 10000;
+                showMessage('🛡️ מגן פעיל ל־10 שניות!');
+            } else if (item.type === 'rapid') {
+                rapidFireUntil = Date.now() + 9000;
+                showMessage('⚡ ירי מהיר ל־9 שניות!');
+            } else {
+                const reward = 180 + Math.min(420, level * 3);
+                money += reward;
+                showMessage(`💰 בונוס מטבעות: +${reward}`);
+            }
+            item.element.remove();
+            powerUps.splice(i, 1);
+            updateHUD();
+            updateShop();
+            saveGame();
+            continue;
+        }
+
+        if (item.y > window.innerHeight + 50) {
+            item.element.remove();
+            powerUps.splice(i, 1);
+        }
+    }
 }
 
 // =================================
@@ -1858,7 +2025,9 @@ function createBoss() {
         fireRate: difficulty.bossFireRate,
         bulletSpeed: difficulty.bossBulletSpeed,
         direction: 1,
-        lastShot: 0
+        lastShot: 0,
+        phaseTwo: false,
+        attackCycle: 0
     };
     boss.healthLabel.textContent = `בוס · ${boss.health.toLocaleString('he-IL')} / ${boss.maxHealth.toLocaleString('he-IL')}`;
 
@@ -1973,20 +2142,35 @@ function updateBoss(deltaTime) {
 
     boss.element.style.left = `${boss.x}px`;
 
-    const now = performance.now();
+    if (!boss.phaseTwo && boss.health <= boss.maxHealth * 0.5) {
+        boss.phaseTwo = true;
+        boss.speed *= 1.22;
+        boss.fireRate = Math.max(520, boss.fireRate * 0.72);
+        boss.element.classList.add('boss-enraged');
+        showMessage('☠️ הבוס נכנס לשלב זעם! הירי שלו מהיר יותר');
+    }
 
+    const now = performance.now();
     if (now - boss.lastShot >= boss.fireRate) {
         boss.lastShot = now;
-
+        boss.attackCycle++;
+        const originX = boss.x + boss.width / 2;
+        const originY = boss.y + boss.height;
         const shipCenterX = shipX + ship.offsetWidth / 2;
         const shipCenterY = window.innerHeight - 30;
 
-        createBossBullet(
-            boss.x + boss.width / 2,
-            boss.y + boss.height,
-            shipCenterX,
-            shipCenterY
-        );
+        if (boss.phaseTwo) {
+            // Three-shot fan in the enraged phase.
+            createBossBullet(originX, originY, shipCenterX - 150, shipCenterY);
+            createBossBullet(originX, originY, shipCenterX, shipCenterY);
+            createBossBullet(originX, originY, shipCenterX + 150, shipCenterY);
+        } else if (level >= 80 && boss.attackCycle % 3 === 0) {
+            // Occasional double shot at later stages.
+            createBossBullet(originX, originY, shipCenterX - 85, shipCenterY);
+            createBossBullet(originX, originY, shipCenterX + 85, shipCenterY);
+        } else {
+            createBossBullet(originX, originY, shipCenterX, shipCenterY);
+        }
     }
 }
 
@@ -2277,8 +2461,10 @@ function gameLoop(timestamp) {
     // Update ally units and their projectiles.
     updateAllyUnits(deltaTime);
 
-    // Update asteroids.
+    // Update asteroids and collectible power-ups.
     updateAsteroids(deltaTime);
+    updatePowerUps(deltaTime);
+    if (comboCount > 0 && Date.now() > comboExpiresAt) comboCount = 0;
 
     // Update boss.
     updateBoss(deltaTime);
@@ -2289,8 +2475,10 @@ function gameLoop(timestamp) {
     // Spawn asteroids.
     const currentSpawnRate = getStageSettings().spawnRate;
 
+    const maxAsteroidsOnScreen = Math.min(16, 9 + Math.floor(level / 18));
     if (
         !boss &&
+        asteroids.length < maxAsteroidsOnScreen &&
         timestamp - lastAsteroidSpawn >= currentSpawnRate
     ) {
         lastAsteroidSpawn = timestamp;
@@ -2340,6 +2528,9 @@ function startGame() {
     previousFrameTime = 0;
 
     requestAnimationFrame(gameLoop);
+    if (startedAtLevel75) {
+        showMessage('🚀 ברוך הבא לשלב 75! הבוס הראשון יגיע בשלב 80');
+    }
 }
 
 startGame();
